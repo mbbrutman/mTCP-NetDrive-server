@@ -52,6 +52,7 @@ type ImageFile struct {
 	Filename    string
 	Filesize    int64
 	Readonly    bool
+	IsISO       bool
 	JournalType JournalType
 	Journal     *Journal_t
 	file        *os.File
@@ -97,28 +98,63 @@ func OpenImage(fn string) (*ImageFile, error) {
 		return nil, fmt.Errorf("specified image file size is not a multiple of 512 bytes: %s %d", fn, fileInfo.Size())
 	}
 
-	// Try to open it read-write first.  If that fails, fall back to read-only.
+	// Try to open the file as read-only first so we can do a read to detect
+	// if it is an ISO image.
 
-	var readonly bool = false
-
-	f, err := os.OpenFile(fn, os.O_RDWR, 0)
+	f, err := os.OpenFile(fn, os.O_RDONLY, 0)
 	if err != nil {
-		f, err = os.OpenFile(fn, os.O_RDONLY, 0)
-		if err == nil {
-			mlog.Info("ImageFile:OpenImage: %s is read-only\n", fn)
-			readonly = true
-		} else {
-			mlog.Error("ImageFile:OpenImage: Error opening file %s: %s\n", fn, err)
-			return nil, errors.New("error opening image file: " + fn)
-		}
+		mlog.Error("ImageFile:OpenImage: Error opening file %s: %s\n", fn, err)
+		return nil, errors.New("error opening image file: " + fn)
 	}
 
 	openImage := &ImageFile{
 		Filename: fn,
 		Filesize: fileInfo.Size(),
-		Readonly: readonly,
+		Readonly: true,
 		file:     f,
 	}
+
+	// Try to read sector 64 to see if this is an ISO image.  If it is, don't
+	// bother doing the read-write test next as we consider ISO images to always
+	// be read-only.  If the read fails silently ignore it; it might be one of
+	// the world's smallest disk images.  Later code can deal with other errors.
+	//
+	// (The PVD sector is at sector 16 when using 2048 byte sectors.  We use 512
+	// byte sectors so adjust accordingly.
+
+	pvdSector, err := openImage.ReadLbas(16*4, 1, 0)
+	if err == nil {
+		if bytes.Equal(pvdSector[1:6], []byte{'C', 'D', '0', '0', '1'}) ||
+			bytes.Equal(pvdSector[1:6], []byte{'C', 'D', 'R', 'O', 'M'}) {
+
+			openImage.IsISO = true
+
+			// Early exit - ISO is readonly and can never be journaled or session scoped.
+			mlog.Debug("ImageFile:OpenImage: New openImage created for ISO: %v\n", openImage)
+			return openImage, nil
+		}
+	}
+
+	// From this point forward we are working some form of disk image.  Try to
+	// open it read-write now.  If this fails we fall back to read-only access.
+
+	f.Close()
+
+	f, err = os.OpenFile(fn, os.O_RDWR, 0)
+	if err == nil {
+		mlog.Info("ImageFile:OpenImage: %s is read-write\n", fn)
+		openImage.Readonly = false
+	} else {
+		f, err = os.OpenFile(fn, os.O_RDONLY, 0)
+		if err == nil {
+			mlog.Info("ImageFile:OpenImage: %s is read-only\n", fn)
+		} else {
+			mlog.Error("ImageFile:OpenImage: Error re-opening file %s: %s\n", fn, err)
+			return nil, errors.New("error opening image file: " + fn)
+		}
+	}
+
+	openImage.file = f
 
 	// Does this device have a GoBack style journal?  If so open it and read the map file.
 	j, err := openGoBackJournal(fn)
@@ -129,31 +165,21 @@ func OpenImage(fn string) (*ImageFile, error) {
 	if j != nil {
 		openImage.Journal = j
 		openImage.JournalType = GoBack
+		mlog.Debug("ImageFile:OpenImage: New openImage created for Journaled disk: %v\n", openImage)
+		return openImage, nil
 	}
 
-	// Check to see if they want session scoped writes.
-	sessionScoped := false
+	// It is not journaled.  Check to see if they want session scoped writes.
 	tmpName := fn + ".session_scoped"
 	if tmpF, err := os.OpenFile(tmpName, os.O_RDONLY, 0); err == nil {
-		sessionScoped = true
 		tmpF.Close()
+		openImage.JournalType = SessionScoped
+		mlog.Debug("ImageFile:OpenImage: %s is enabled for session scoped writes\n", fn)
+		return openImage, nil
 	}
 
-	// You can't have a device with both a journal and session scoped writes.
-	//
-	// If this does happen, we have already opened the journal and there is a session
-	// start marker in it.  It's not worth the hassle to prevent that from happening.
-
-	if sessionScoped == true {
-		if j == nil {
-			mlog.Debug("ImageFile:OpenImage: %s is enabled for session scoped writes\n", fn)
-			openImage.JournalType = SessionScoped
-		} else {
-			mlog.Error("ImageFile:OpenImage: %s has a journal and is also marked for session scoped writes; there can only be one.\n", fn)
-			openImage.Close()
-			return nil, errors.New("unable to open journal file for: " + fn)
-		}
-	}
+	// If you got here it is not an ISO, Journalled or Session-scoped.
+	// It is just a plain image, either read-only or read-write.
 
 	mlog.Debug("ImageFile:OpenImage: New openImage created: %v\n", openImage)
 
@@ -214,7 +240,7 @@ func (image *ImageFile) ReadLbas(startLba globals.Lba, opCount uint16, sessionId
 			return nil, fmt.Errorf("read error from image at block %v", startLba)
 		}
 
-		mlog.Debug("ImageFile:ReadLbas: Session %v Read %d blocks at LBA %d from offset %d in image file\n", sessionId, opCount, startLba, readOffset)
+		mlog.Debug("ImageFile:ReadLbas: Session %v Read %d blocks at LBA %d from offset %d (%x) in image file\n", sessionId, opCount, startLba, readOffset, readOffset)
 
 	} else {
 
@@ -241,7 +267,7 @@ func (image *ImageFile) ReadLbas(startLba globals.Lba, opCount uint16, sessionId
 						sessionId, reqLba, readOffset, 512, n, err)
 					return nil, fmt.Errorf("read error from image at block %v", reqLba)
 				}
-				mlog.Debug("ImageFile:ReadLbas: Session %v Read LBA %d from offset %d from image file\n", sessionId, reqLba, readOffset)
+				mlog.Debug("ImageFile:ReadLbas: Session %v Read LBA %d from offset %d (%x) from image file\n", sessionId, reqLba, readOffset, readOffset)
 
 			}
 
@@ -298,7 +324,6 @@ func (w JournalType) String() string {
 // lbaMap_t is our in-memory data structure that maps an LBA to a record in a journal.
 type lbaMap_t map[globals.Lba]uint32
 
-
 const journalRecHdrSize = 16
 const journalRecSize = journalRecHdrSize + 512
 
@@ -315,7 +340,6 @@ type journalRecHdr struct {
 	Reserved [3]byte
 }
 
-
 const tag_maxlen = 64
 
 // checkpointListRec is our in-memory list of checkpoints that we found in a journal
@@ -325,7 +349,6 @@ type checkpointListRec struct {
 	ts     time.Time
 	tag    string
 }
-
 
 // Journal_t is the metadata we need for a journal.
 type Journal_t struct {
@@ -343,7 +366,7 @@ func (j *Journal_t) MapSize() int {
 	return len(j.lbaMap)
 }
 
-// lbaPresent 
+// lbaPresent
 func (j *Journal_t) lbaPresent(lba globals.Lba) bool {
 	_, exists := j.lbaMap[lba]
 	return exists
@@ -984,10 +1007,10 @@ func (j *Journal_t) GotoCheckpoint(payload []byte) (string, error) {
 	tagNum := int(payload[2]) + int(payload[3])*256
 
 	// Basic consistency checking to ensure we didn't get a bad request.
-	if (reqType > 1) || (delMarker > 1) ||              // Out of bounds
-		((reqType == 0) && (len(payload) == 4)) ||        // Named tag but no tag name provided
-		((reqType == 1) && (tagNum == 0)) ||              // Tag number but tag number is 0
-		((reqType == 1) && (len(payload) != 4)) {         // Tag number and more than tag number provided
+	if (reqType > 1) || (delMarker > 1) || // Out of bounds
+		((reqType == 0) && (len(payload) == 4)) || // Named tag but no tag name provided
+		((reqType == 1) && (tagNum == 0)) || // Tag number but tag number is 0
+		((reqType == 1) && (len(payload) != 4)) { // Tag number and more than tag number provided
 		mlog.Debug("Journal:GotoCheckpoint: rejected, bad request parameters\n")
 		return "", errors.New("Bad request parameters")
 	}
@@ -1149,7 +1172,6 @@ func (j *Journal_t) MarkCheckpoint(tag string) error {
 	j.checkpointList = append(j.checkpointList, t)
 	return nil
 }
-
 
 var timestampFormat string = "2006-01-02 15:04:05.000"
 

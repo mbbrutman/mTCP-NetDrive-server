@@ -76,7 +76,6 @@ func (m macAddr_t) String() string {
 // Error: Should not happen; read errors from files and hard errors.
 //        (Truly exceptional errors caused by clients might also be in this category.)
 
-
 // ServerVersion
 //
 // Every time the command structure changes or the behavior changes we have
@@ -154,7 +153,6 @@ const (
 	op_readahead = 128
 )
 
-
 // Command headers
 
 const commandHeaderMinLen = 14
@@ -179,7 +177,6 @@ func (c command) String() string {
 	// c.Version, c.Session, c.Sequence, c.Operation, c.Result, c.StartSec, c.SecCount)
 }
 
-
 // Version 1 and Version 2: 14 byte length
 type command_v2 struct {
 	Version   uint16
@@ -202,7 +199,6 @@ type command_v3 struct {
 	SecCount  uint16
 	CmdExt    uint16
 }
-
 
 // Global file map - used to detect when a file is going to be opened multiple times
 
@@ -577,7 +573,7 @@ func Serve(args []string) (rc error) {
 		}
 	}
 
-	CrcInit( )
+	CrcInit()
 
 	sessions = make(map[sessionId_t]sessionRec_t, 10)
 	openImages = make(map[string]openImagesRec_t, 10)
@@ -829,7 +825,6 @@ func processUdp(conn *net.UDPConn, addr *net.UDPAddr, buf []byte) {
 		return
 	}
 
-
 	// Figure out the version we have.  The only difference at the moment is
 	// that v3 is two bytes longer because of two padding bytes.  The first
 	// 14 bytes are common.
@@ -847,7 +842,6 @@ func processUdp(conn *net.UDPConn, addr *net.UDPAddr, buf []byte) {
 		return
 	}
 
-
 	var c command
 	c.Version = c_tmp.Version
 	c.Session = c_tmp.Session
@@ -862,18 +856,18 @@ func processUdp(conn *net.UDPConn, addr *net.UDPAddr, buf []byte) {
 			mlog.Error("Serve:processUdp: Error reading fixed command portion from v3 UDP packet, addr: %v, error: %v\n", addr.AddrPort(), err)
 			return
 		} else {
-	    var CmdExt uint16
+			var CmdExt uint16
 			err := binary.Read(r, binary.LittleEndian, &CmdExt)
 			if err != nil {
 				// This should never happen, as we already checked the length.
 				mlog.Error("Serve:processUdp: Error reading CmdExt from v3 command header. %v\n", err)
 			}
-			c.CmdExt= CmdExt
+			c.CmdExt = CmdExt
 		}
 	}
 
 	// Room for a 32KB write with some extra padding
-	optData := make([]byte, 32*1024 + 1024)
+	optData := make([]byte, 32*1024+1024)
 	optDataLen, err := r.Read(optData)
 	if err != nil && err != io.EOF {
 		mlog.Error("Serve:processUdp: Error reading payload from UDP packet, addr: %v, error: %v\n", addr.AddrPort(), err)
@@ -884,7 +878,6 @@ func processUdp(conn *net.UDPConn, addr *net.UDPAddr, buf []byte) {
 	optData = optData[:optDataLen]
 
 	mlog.Debug("Serve:processUdp: Incoming command, addr: %v, cmd: %v, optDataLen: %v\n", addr.AddrPort(), c, optDataLen)
-
 
 	// Quick safety checks
 
@@ -1028,12 +1021,11 @@ func newSessionHandler(s *session_t, inputChannel <-chan udpCmd) func() {
 			// enforce it on version 3 and up.
 
 			/*
-			if u.cmd.Version != s.protocol {
-				mlog.Debug("Serve:sessionHandler: Protocol error, new command version doesn't match session version: addr: %v\n", u.addr.AddrPort())
-				continue
-			}
+				if u.cmd.Version != s.protocol {
+					mlog.Debug("Serve:sessionHandler: Protocol error, new command version doesn't match session version: addr: %v\n", u.addr.AddrPort())
+					continue
+				}
 			*/
-
 
 			// If the time since the last command is shorter than the previous
 			// record, update our latency.  Eventually we'll get two back-to-back
@@ -1055,7 +1047,7 @@ func newSessionHandler(s *session_t, inputChannel <-chan udpCmd) func() {
 
 			if (s.sequence == u.cmd.Sequence) && (s.lastCmd != u.cmd) {
 				mlog.Debug("Serve:sessionHandler: Session %v reused a sequence number but was not a retry, addr: %v old cmd: %v retry cmd: %v\n",
-										s.sessionId, u.addr.AddrPort(), s.lastCmd, u.cmd)
+					s.sessionId, u.addr.AddrPort(), s.lastCmd, u.cmd)
 				resp := u.cmd
 				resp.Result = 1
 				sendResp(u.conn, u.addr, resp, []byte("Protocol error: Old sequence number reused on a different command"))
@@ -1127,7 +1119,7 @@ func sendResp(conn *net.UDPConn, addr *net.UDPAddr, r command, p []byte) {
 
 	outbuf := new(bytes.Buffer)
 
-	if (r.Version < 3) {
+	if r.Version < 3 {
 		var c command_v2
 		c.Version = r.Version
 		c.Session = r.Session
@@ -1387,75 +1379,131 @@ func doConnect(u udpCmd) (session_t, error) {
 		}
 	}
 
-	// If we got here then the file is open.  Don't add it to the openImages map
-	// until we know the session is going to be fully created.
-	//
-	// From this point forward, if anything goes wrong close the file.
+	clientSpecificData := make([]byte, 0, 128)
 
-	// Read the first sector to get the BIOS Parameter Block (BPB).  Everything
-	// except DOS 1.x diskettes will have a valid BPB here.
+	if clientType == 1 {
 
-	firstSector, err := openImage.ReadLbas(0, 1, 0)
-	if err != nil {
-		openImage.Close()
-		mlog.Error("Serve:doConnect: Error reading sector 0, addr: %v, error: %v\n", u.addr.AddrPort(), err)
-		return sr, err
-	}
+		// If we got here then the file is open.  Don't add it to the openImages map
+		// until we know the session is going to be fully created.
+		//
+		// From this point forward, if anything goes wrong close the file.
 
-	// Parse the BPB to find the location of the first FAT sector.  A parse erro
-	// Assumes this is a FAT volume ..  try to read the first byte of the first FAT
-	// to get the media descriptor byte.  If this fails DOS isn't going to like the
-	// file either, but we're going to continue anyway.
+		// Read the first sector to get the BIOS Parameter Block (BPB).  Everything
+		// except DOS 1.x diskettes will have a valid BPB here.
 
-	testBpb, testBpbErr := bpb.New(firstSector[11:])
-
-	mlog.Debug("Serve:doConnect: BPB, addr %v, filename: %s, BPB err msg: %v, BPB: %v\n", u.addr.AddrPort(), fn, testBpbErr, testBpb)
-
-	mediaDescByte := byte(0)
-
-	if testBpbErr == nil {
-
-		if int64(testBpb.TotalSectors()*512) != openImage.Filesize {
-			mlog.Warn("Serve:doConnect: BPB total sectors doesn't match filesize, addr: %v, image: %v, filesize: %v, BPB sectors*512: %v\n",
-				u.addr.AddrPort(), openImage.Filename, openImage.Filesize, testBpb.TotalSectors()*512)
-		}
-
-		// There were no obvious errors when we parsed the BPB from the first
-		// sector.  Compute the location of the first FAT sector, read it, and
-		// extract the media descriptor byte.
-
-		fatSectorLba := globals.Lba(testBpb.ReservedSectorCount)
-		fatSector, err := openImage.ReadLbas(fatSectorLba, 1, 0)
+		firstSector, err := openImage.ReadLbas(0, 1, 0)
 		if err != nil {
 			openImage.Close()
-			mlog.Error("Serve:doConnect: Error reading media descriptor byte from FAT, addr: $v, error: %v\n", u.addr.AddrPort(), err)
-			return sr, errors.New("error reading media descriptor byte from FAT")
+			mlog.Error("Serve:doConnect: Error reading sector 0, addr: %v, error: %v\n", u.addr.AddrPort(), err)
+			return sr, err
 		}
-		mediaDescByte = fatSector[0]
 
-	} else {
+		// Parse the BPB to find the location of the first FAT sector.  A parse erro
+		// Assumes this is a FAT volume ..  try to read the first byte of the first FAT
+		// to get the media descriptor byte.  If this fails DOS isn't going to like the
+		// file either, but we're going to continue anyway.
 
-		// The BPB failed to parse.  This might be a DOS 1.x diskette.  If the
-		// file size matches then proceed, otherwise return an error.
+		testBpb, testBpbErr := bpb.New(firstSector[11:])
 
-		if openImage.Filesize == 160*1024 || openImage.Filesize == 320*1024 {
+		mlog.Debug("Serve:doConnect: BPB, addr %v, filename: %s, BPB err msg: %v, BPB: %v\n", u.addr.AddrPort(), fn, testBpbErr, testBpb)
 
-			mlog.Debug("Serve:doConnect: Invalid BPB detected, but possibly a DOS 1.x diskette, addr: %v, error: %v.\n", u.addr.AddrPort(), testBpbErr)
+		mediaDescByte := byte(0)
 
-			fatSectorLba := globals.Lba(1)
+		if testBpbErr == nil {
+
+			if int64(testBpb.TotalSectors()*512) != openImage.Filesize {
+				mlog.Warn("Serve:doConnect: BPB total sectors doesn't match filesize, addr: %v, image: %v, filesize: %v, BPB sectors*512: %v\n",
+					u.addr.AddrPort(), openImage.Filename, openImage.Filesize, testBpb.TotalSectors()*512)
+			}
+
+			// There were no obvious errors when we parsed the BPB from the first
+			// sector.  Compute the location of the first FAT sector, read it, and
+			// extract the media descriptor byte.
+
+			fatSectorLba := globals.Lba(testBpb.ReservedSectorCount)
 			fatSector, err := openImage.ReadLbas(fatSectorLba, 1, 0)
 			if err != nil {
 				openImage.Close()
-				mlog.Error("Serve:doConnect: Bad BPB and error reading media descriptor byte from FAT, addr: %v, error: %v\n", u.addr.AddrPort(), err)
-				return sr, errors.New("bad BPB and error reading media descriptor byte from FAT")
+				mlog.Error("Serve:doConnect: Error reading media descriptor byte from FAT, addr: $v, error: %v\n", u.addr.AddrPort(), err)
+				return sr, errors.New("error reading media descriptor byte from FAT")
 			}
 			mediaDescByte = fatSector[0]
 
 		} else {
-			openImage.Close()
-			mlog.Debug("Serve:doConnect: Bad BPB and file size doesn't match a 160K or 320K DOS 1.x disk, addr: %v, error: %v\n", u.addr.AddrPort(), fn)
-			return sr, errors.New("bad BPB and file size doesn't match a 160K or 320K DOS 1.x disk")
+
+			if openImage.IsISO {
+				openImage.Close()
+				return sr, errors.New("This looks like an ISO image, not a NetDrive image")
+			}
+
+			// The BPB failed to parse.  This might be a DOS 1.x diskette.  If the
+			// file size matches then proceed, otherwise return an error.
+
+			if openImage.Filesize == 160*1024 || openImage.Filesize == 320*1024 {
+
+				mlog.Debug("Serve:doConnect: Invalid BPB detected, but possibly a DOS 1.x diskette, addr: %v, error: %v.\n", u.addr.AddrPort(), testBpbErr)
+
+				fatSectorLba := globals.Lba(1)
+				fatSector, err := openImage.ReadLbas(fatSectorLba, 1, 0)
+				if err != nil {
+					openImage.Close()
+					mlog.Error("Serve:doConnect: Bad BPB and error reading media descriptor byte from FAT, addr: %v, error: %v\n", u.addr.AddrPort(), err)
+					return sr, errors.New("bad BPB and error reading media descriptor byte from FAT")
+				}
+				mediaDescByte = fatSector[0]
+
+			} else {
+				openImage.Close()
+				mlog.Debug("Serve:doConnect: Bad BPB and file size doesn't match a 160K or 320K DOS 1.x disk, addr: %v, error: %v\n", u.addr.AddrPort(), fn)
+				return sr, errors.New("bad BPB and file size doesn't match a 160K or 320K DOS 1.x disk")
+			}
 		}
+
+		clientSpecificData = firstSector[0:64]
+		clientSpecificData = append(clientSpecificData, mediaDescByte)
+
+	} else if clientType == 2 {
+
+		if !openImage.IsISO {
+			openImage.Close()
+			mlog.Error("Serve:doConnect: CDROM or CD001 signature not found, addr: %v, error: %v\n", u.addr.AddrPort(), err)
+			return sr, errors.New("Requested image does not look like an ISO image")
+		}
+
+		// No need to check for an error - we've read this once already.
+		pvdSector, _ := openImage.ReadLbas(16*4, 1, 0)
+		if bytes.Equal(pvdSector[1:6], []byte{'C', 'D', '0', '0', '1'}) {
+			clientSpecificData = pvdSector[80:84]
+		} else if bytes.Equal(pvdSector[1:6], []byte{'C', 'D', 'R', 'O', 'M'}) {
+			clientSpecificData = pvdSector[88:92]
+		}
+
+		sectors := uint32(clientSpecificData[0]) + uint32(clientSpecificData[1])<<8 +
+			uint32(clientSpecificData[2])<<16 + uint32(clientSpecificData[3])<<24
+
+		// Computing the lead out ..  add 2 seconds of frames to the number of sectors,
+		// then convert to minutes, seconds and frames
+
+		tmpSectors := sectors + 2*75
+
+		minutes := tmpSectors / (75 * 60)
+		seconds := (tmpSectors - (minutes * (75 * 60))) / 75
+		frames := tmpSectors - (minutes * (75 * 60)) - (seconds * 75)
+
+		clientSpecificData = append(clientSpecificData, byte(frames), byte(seconds), byte(minutes), 0)
+
+		// When 32 bits isn't enough ...
+		sizeBytes := make([]byte, 8)
+		sizeBytes[0] = byte(openImage.Filesize & 0xff)
+		sizeBytes[1] = byte((openImage.Filesize >> 8) & 0xff)
+		sizeBytes[2] = byte((openImage.Filesize >> 16) & 0xff)
+		sizeBytes[3] = byte((openImage.Filesize >> 24) & 0xff)
+		sizeBytes[4] = byte((openImage.Filesize >> 32) & 0xff)
+		sizeBytes[5] = byte((openImage.Filesize >> 40) & 0xff)
+		sizeBytes[6] = byte((openImage.Filesize >> 48) & 0xff)
+		sizeBytes[7] = byte((openImage.Filesize >> 56) & 0xff)
+
+		clientSpecificData = append(clientSpecificData, sizeBytes...)
 	}
 
 	// Everything is working and we have everything we need.  Create a session_t
@@ -1510,11 +1558,12 @@ func doConnect(u udpCmd) (session_t, error) {
 
 	// Response message format:
 	//
-	// - 32 bit file size.
-	// - 2 bytes of flags (0x00 is rw, 0x01 is read only)
-	// - first 64 bytes of the boot sector
-	// - media descriptor byte from FAT, or 0 if unable to determine.
+	// The response message varies with the client.  There is a 32 bit filesize
+	// and 16 bits of flags up front that are common, and then after that it
+	// is per-client.
 
+	// If a client needs more than 32 bits of filesize it can pass that in the
+	// client specific part of the payload.
 	sizeBytes := make([]byte, 4)
 	sizeBytes[0] = byte(openImage.Filesize & 0xff)
 	sizeBytes[1] = byte((openImage.Filesize >> 8) & 0xff)
@@ -1539,21 +1588,27 @@ func doConnect(u udpCmd) (session_t, error) {
 	// We never have both a go-back style journal and session scoped writes at the same time.
 
 	// Image is read-only and never going to have a journal - warn the user that it is readonly.
-	if (openImage.Readonly == true) && (openImage.JournalType == image.NoJournal) {
-		flags |= 0x01
-	}
+	if clientType == 2 {
 
-	// Image has a session scoped journal so writes will not persist - warn them.
-	if openImage.JournalType == image.SessionScoped {
-		flags |= 0x02
-	}
+		// Not really needed, but we are being consistent by setting this read-only for ISOs.
+		flags = 0x01
 
-	partOfFirstSector := firstSector[0:64]
+	} else {
+
+		if (openImage.Readonly == true) && (openImage.JournalType == image.NoJournal) {
+			flags |= 0x01
+		}
+
+		// Image has a session scoped journal so writes will not persist - warn them.
+		if openImage.JournalType == image.SessionScoped {
+			flags |= 0x02
+		}
+
+	}
 
 	respBytes := append(sizeBytes, byte(flags&0xff))
 	respBytes = append(respBytes, byte((flags>>8)&0xff))
-	respBytes = append(respBytes, partOfFirstSector...)
-	respBytes = append(respBytes, mediaDescByte)
+	respBytes = append(respBytes, clientSpecificData...)
 
 	resp := command{Version: sr.protocol, Session: s, Sequence: u.cmd.Sequence, Operation: op_connect, CmdExt: u.cmd.CmdExt, Result: 0}
 	sendResp(u.conn, u.addr, resp, respBytes)
@@ -1605,7 +1660,7 @@ func doDisconnect(u udpCmd, s *session_t) {
 	retireSession(s.sessionId, "client disconnected")
 }
 
-func doReadAhead(u udpCmd, s *session_t, rs globals.Lba, c uint16 ) {
+func doReadAhead(u udpCmd, s *session_t, rs globals.Lba, c uint16) {
 
 	// Setup most of the response packet and default to a bad return code.
 	//
@@ -1626,7 +1681,7 @@ func doReadAhead(u udpCmd, s *session_t, rs globals.Lba, c uint16 ) {
 
 	payload, err := s.openImage.ReadLbas(rs, c, int(s.sessionId))
 	if err != nil {
-	  return
+		return
 	}
 
 	sendResp(u.conn, u.addr, resp, payload)
@@ -1699,14 +1754,13 @@ func doRead(u udpCmd, s *session_t) {
 		}
 	}
 
-
 	// Read-ahead processing
 	//
 	// Check the payload for the hints needed to do read-ahead.  If there is no
 	// payload, the payload is not six bytes long, or the payload bytes are zero
 	// then ignore it.
 	//
-	// Versions 1 and 2 of the protocol don't support read-ahead.  They could 
+	// Versions 1 and 2 of the protocol don't support read-ahead.  They could
 	// have because the hint is just in the optional payload, but we'll just
 	// keep things simple.
 	//
@@ -1727,35 +1781,35 @@ func doRead(u udpCmd, s *session_t) {
 		if maxReadAheadBlocks != 0 || remainingBlocks != 0 {
 
 			// Don't count the current read command blocks in the read-ahead blocks that we might send.
-		  readAheadBlocks := remainingBlocks - uint16(u.cmd.SecCount) 
+			readAheadBlocks := remainingBlocks - uint16(u.cmd.SecCount)
 
-		  mlog.Debug("Serve:doRead: Readahead requested, max readahead blocks: %v, cmd size: %v\n", maxReadAheadBlocks, remainingBlocks )
+			mlog.Debug("Serve:doRead: Readahead requested, max readahead blocks: %v, cmd size: %v\n", maxReadAheadBlocks, remainingBlocks)
 
-		  if readAheadBlocks > maxReadAheadBlocks {
-			  readAheadBlocks = maxReadAheadBlocks
-		  }
+			if readAheadBlocks > maxReadAheadBlocks {
+				readAheadBlocks = maxReadAheadBlocks
+			}
 
-		  lba := u.cmd.StartSec + globals.Lba(u.cmd.SecCount)
+			lba := u.cmd.StartSec + globals.Lba(u.cmd.SecCount)
 
-		  mlog.Debug("Serve:doRead: Readahead for session %v: start: %v, blocks: %v\n", s.sessionId, lba, readAheadBlocks)
+			mlog.Debug("Serve:doRead: Readahead for session %v: start: %v, blocks: %v\n", s.sessionId, lba, readAheadBlocks)
 
-		  for ; readAheadBlocks > 0 ; {
+			for readAheadBlocks > 0 {
 
-			  chunkSize := readAheadBlocks
-			  if chunkSize > 2 {
-				  chunkSize = 2
-			  }
+				chunkSize := readAheadBlocks
+				if chunkSize > 2 {
+					chunkSize = 2
+				}
 
-			  doReadAhead(u, s, lba, chunkSize)
+				doReadAhead(u, s, lba, chunkSize)
 
-			  if msDelay > 0 {
-				  time.Sleep(time.Duration(msDelay) * time.Millisecond)
-			  }
+				if msDelay > 0 {
+					time.Sleep(time.Duration(msDelay) * time.Millisecond)
+				}
 
-			  lba += globals.Lba(chunkSize)
-			  readAheadBlocks -= chunkSize
+				lba += globals.Lba(chunkSize)
+				readAheadBlocks -= chunkSize
 
-		  }
+			}
 
 		}
 
@@ -1827,7 +1881,6 @@ func doWrite(u udpCmd, s *session_t) {
 		}
 	}
 
-
 	// Exit early if writes are not allowed: Read-only file with no journal or session scoped writes.
 
 	if (s.openImage.Readonly == true) && (s.openImage.JournalType == image.NoJournal) {
@@ -1897,16 +1950,15 @@ func doWrite(u udpCmd, s *session_t) {
 			algorithm := u.cmd.CmdExt & 0xff
 			switch algorithm {
 			case 1:
-				crc := ComputeCRC( readBack )
-				returnPayload = append(returnPayload, uint8(crc & 0xff), uint8(crc >> 8), 0, 0 )
+				crc := ComputeCRC(readBack)
+				returnPayload = append(returnPayload, uint8(crc&0xff), uint8(crc>>8), 0, 0)
 				mlog.Debug("Serve:doWrite: Computed CRC (algoritm %v) on %v bytes.\n", algorithm, len(readBack))
 			case 2:
-				f32 := ComputeFletcher32( readBack )
-				returnPayload = append(returnPayload, uint8(f32 & 0xff), uint8(f32 >> 8), uint8(f32 >> 16), uint8(f32 >> 24) )
+				f32 := ComputeFletcher32(readBack)
+				returnPayload = append(returnPayload, uint8(f32&0xff), uint8(f32>>8), uint8(f32>>16), uint8(f32>>24))
 				mlog.Debug("Serve:doWrite: Computed Fletcher-32 (algoritm %v) on %v bytes.\n", algorithm, len(readBack))
 			}
 		}
-
 
 		if f_TortureTest == true {
 			lottery := rand.Intn(1000)
@@ -2072,7 +2124,7 @@ func doListCheckpoints(u udpCmd, s *session_t) {
 		startLine = int(u.optData[0]) + int(u.optData[1])*256
 		maxBytes = int(u.optData[2]) + int(u.optData[3])*256
 
-		if (maxBytes < 200 ) {
+		if maxBytes < 200 {
 			mlog.Warn("Serve:doListCheckpoints: Client buffer too small, addr: %v, session: %d, size: %v\n", u.addr.AddrPort(), s.sessionId, maxBytes)
 			sendResp(u.conn, u.addr, resp, []byte("Buffer too small"))
 			return
@@ -2103,11 +2155,11 @@ func doListCheckpoints(u udpCmd, s *session_t) {
 	linesSent := 0
 
 	for i, v := range s.checkpoints {
-	  if i >= startLine {
+		if i >= startLine {
 			if len(payload)+len(v)+2 < maxBytes {
 				payload = append(payload, []byte(v)...)
 				payload = append(payload, []byte("\n")...)
-	      linesSent++
+				linesSent++
 			} else {
 				exceededPayload = 1
 				break

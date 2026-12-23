@@ -16,6 +16,8 @@ echo "Temporary directory is: ${tempdir}"
 echo "Creating test images and setting directory permissions."
 dd if=/dev/zero of=${tempdir}/ro.dsk bs=1024 count=1024
 dd conv=notrunc if=test_data.bin of=${tempdir}/ro.dsk
+dd if=/dev/zero of=${tempdir}/fake.iso bs=1024 count=33
+dd conv=notrunc if=test_data2.bin of=${tempdir}/fake.iso seek=32 bs=1024
 
 pushd ${tempdir} > /dev/null
 

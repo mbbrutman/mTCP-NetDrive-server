@@ -22,10 +22,10 @@ to.
   dealing with volume boot records.
 
 * When this code expands to support other systems none of this will
-  matter, as it will just want to read and write 512 byte blocks and
-  not try to interpret them.  This code is here now because it only
-  supports DOS and it is trying to be helpful by doing some extra
-  error checking.
+  matter, as it will just want to read and write 512 byte blocks
+  (or whatever is requested) and not try to interpret them.  This
+  code is here now because it only supports DOS and it is trying to
+  be helpful by doing some extra error checking.
 
 # BPB description
 

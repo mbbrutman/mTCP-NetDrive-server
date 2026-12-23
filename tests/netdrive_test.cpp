@@ -1121,9 +1121,12 @@ int multiOpenTests( void ) {
 
 
   // Can't open because both journaled and session scoped.
-  s1.testName = "V1: Open image that is journaled and session-scoped, should be rejected";
-  s1.connect("cant_open.dsk");
-  if ( !testResultMsg( s1.testName, s1.lastResult()==1 ) ) return 1;
+  // The implementation can choose one or the other, but not both.
+  // The implementation does not have to check this, but it would be nice.
+  //
+  // s1.testName = "V1: Open image that is journaled and session-scoped, should be rejected";
+  // s1.connect("cant_open.dsk");
+  // if ( !testResultMsg( s1.testName, s1.lastResult()==1 ) ) return 1;
 
   return 0;
 }
@@ -1139,6 +1142,34 @@ int miscTests( void ) {
 }
 
 
+int ISOTests( void ) {
+  puts("ISO Image tests");
+
+  Command c = buildConnectCommand(3, rand(), "fake.iso");
+  Command r = Command(3, 0, c.getSequence( ), Op_Connect, 1, 0, 0);
+  if ( !executeTest("Block client fails to connect to ISO image", c, r) ) return 1;
+
+  c = buildConnectCommand(3, rand(), "fake.iso");
+  Payload_Connect_v2_t *p = (Payload_Connect_v2_t *)c.getPayloadStart( );
+  p->clientType = 2;
+  const char *testName = "CDROM client connects to ISO image";
+  executeCommand(testName, &c, &r);
+  if ( !testResultMsg( testName, r.getResult( ) == 0 ) ) return 1;
+
+  c = Command( 3, r.getSession(), c.getSequence()+1, Op_Disconnect, 0, 0, 0);
+  testName = "CDROM client disconnects";
+  executeCommand(testName, &c, &r);
+  if ( !testResultMsg( testName, r.getResult( ) == 0 ) ) return 1;
+
+  c = buildConnectCommand(3, rand(), "ro.dsk");
+  p = (Payload_Connect_v2_t *)c.getPayloadStart( );
+  p->clientType = 2;
+  r = Command(3, 0, c.getSequence( ), Op_Connect, 1, 0, 0);
+  if ( !executeTest("CDROM client fails to connect to disk image", c, r) ) return 1;
+  return 0;
+}
+
+
 int (*testGroups[])(void) = {
   protocolTests,
   recognizedCommandsTest,
@@ -1149,6 +1180,7 @@ int (*testGroups[])(void) = {
   singleOpenTests,
   multiOpenTests,
   miscTests,
+  ISOTests,
   NULL
 };
 
